@@ -1,6 +1,0 @@
-# Drop this in at .cargo/config.toml (repo root or ~/.cargo/config.toml) to
-# statically link the C runtime, so the release .exe has no VC++ redistributable
-# dependency and runs as a single portable file.
-
-[target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
