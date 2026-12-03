@@ -78,6 +78,35 @@ next to the script when `LogToFile` is true.
 | `setup.sql` | Creates `dbo.AppViews`, the sample procs, and seeds the Home view. |
 | `app.config.example.json` | Copy to `app.config.json` and edit. |
 
+## Troubleshooting
+
+`app.log` (next to `app.bat`) now always ends with **why** the bridge stopped:
+
+| Last line | Meaning / fix |
+|-----------|---------------|
+| `Stopped (exit requested by client).` | The tab was closed or reloaded. Normal. |
+| `Stopped (heartbeat timeout (tab closed?)).` | No ping for 10 s. The tab was closed, or the browser froze it. |
+| `Stopped (browser never connected within 60s).` | The browser never opened `http://localhost:<port>/`. Open the URL from the `Listening on` line by hand, or raise `StartupGraceSeconds`. |
+| `FATAL ...` then `Stopped (fatal: ...)` | A bug. The message includes the script line number; please send it. |
+| `ERROR /api/exec: ...` | SQL-side failure (server/db name, VPN, permissions, missing proc). The page shows the same text. If it mentions SSL/TLS or the pre-login handshake, set `"Encrypt": false`. |
+| `403 bad/missing token` | Something other than the opened tab called the API. Expected if you see it from another tool; otherwise check `RequireToken`. |
+
+**Fixed 2026-12-03:** the first version stopped about 0.1 s after `Listening on`
+with nothing but `Stopped.` in the log, and the browser showed *localhost refused
+to connect*. The request loop stored the request's Host header in a variable
+named `$host`, which is PowerShell's read-only automatic `$Host`. The very first
+request threw, the error escaped the loop, and the listener shut down before the
+page could load. It is now `$reqHost`, every request runs in its own try/catch
+(one bad request can't kill the bridge), and fatal errors are logged.
+
+Other fixes in the same pass: the heartbeat clock starts on the browser's first
+request (with a `StartupGraceSeconds` window) so a slow cold browser start can't
+time the bridge out; typed parameters (`{ "value": 5, "type": "Int" }`) now
+actually take effect (JSON objects were never matching the hashtable check);
+missing `proc`/`params` fields return a clear error instead of a strict-mode
+crash; dates/GUIDs come back as ISO strings rather than `\/Date(...)\/`; and
+`Encrypt` is a config switch.
+
 ## Known limitations
 
 - Single-user, single-session by design. Each launch = one browser tab + one

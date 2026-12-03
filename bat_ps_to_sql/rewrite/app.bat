@@ -44,6 +44,12 @@ $Defaults = [ordered]@{
     CommandTimeout = 30
     ShowConsole    = $false
     LogToFile      = $true
+    # Encrypt the SQL connection. Turn off only if an older server/driver
+    # combination refuses the TLS handshake (the original never set it).
+    Encrypt        = $true
+    # Seconds to wait for the browser's first request before giving up.
+    # Cold browser starts can take far longer than the 10 s heartbeat window.
+    StartupGraceSeconds = 60
     # Require the per-launch token on /api calls. This defends against the
     # operator's OWN browser being driven by a malicious page (CSRF / DNS
     # rebinding against localhost) -- a threat Windows auth cannot stop, since
@@ -124,7 +130,7 @@ function Invoke-StoredProcedure {
         throw "Security block: '$ProcName' is not in the allowed-procedures list."
     }
 
-    $connStr = "Server=$($Config.SqlServer);Database=$($Config.Database);Integrated Security=True;TrustServerCertificate=True;Encrypt=True;Connect Timeout=$($Config.ConnectTimeout);Application Name=bat_ps_to_sql;"
+    $connStr = "Server=$($Config.SqlServer);Database=$($Config.Database);Integrated Security=True;TrustServerCertificate=True;Encrypt=$([bool]$Config.Encrypt);Connect Timeout=$($Config.ConnectTimeout);Application Name=bat_ps_to_sql;"
     $conn = New-Object System.Data.SqlClient.SqlConnection($connStr)
     $cmd  = $conn.CreateCommand()
     $cmd.CommandType    = [System.Data.CommandType]::StoredProcedure
@@ -134,7 +140,14 @@ function Invoke-StoredProcedure {
     foreach ($key in $Params.Keys) {
         $name = if ($key.StartsWith('@')) { $key } else { "@$key" }
         $spec = $Params[$key]
+        # JSON objects arrive as PSCustomObject; normalise to a hashtable.
+        if ($spec -is [System.Management.Automation.PSCustomObject]) {
+            $h = @{}
+            foreach ($pp in $spec.PSObject.Properties) { $h[$pp.Name] = $pp.Value }
+            $spec = $h
+        }
         if ($spec -is [hashtable] -and $spec.ContainsKey('type')) {
+            if (-not $spec.ContainsKey('value')) { $spec['value'] = $null }
             $p = $cmd.Parameters.Add($name, [System.Data.SqlDbType]$spec.type)
             $p.Value = if ($null -eq $spec.value) { [DBNull]::Value } else { $spec.value }
         } else {
@@ -158,7 +171,12 @@ function Invoke-StoredProcedure {
         foreach ($r in $table.Rows) {
             $obj = [ordered]@{}
             foreach ($col in $table.Columns) {
-                $obj[$col.ColumnName] = if ($r[$col] -is [DBNull]) { $null } else { $r[$col] }
+                $v = $r[$col]
+                $obj[$col.ColumnName] = if ($v -is [DBNull]) { $null }
+                                        elseif ($v -is [DateTime]) { $v.ToString('o') }
+                                        elseif ($v -is [DateTimeOffset]) { $v.ToString('o') }
+                                        elseif ($v -is [Guid]) { $v.ToString() }
+                                        else { $v }
             }
             [void]$rows.Add($obj)
         }
@@ -343,7 +361,8 @@ $listener.Start()
 Write-Log INFO "Listening on $Prefix"
 Start-Process $Prefix
 
-$lastPing     = [DateTime]::UtcNow
+$startedAt    = [DateTime]::UtcNow
+$lastPing     = $null          # set on the browser's first request
 $timeoutSec   = 10
 $contextTask  = $listener.GetContextAsync()
 
@@ -353,84 +372,100 @@ function Test-Token($request) {
     return ($hdr -eq $SessionToken)
 }
 
+function Send-Response($response, [int]$status, [string]$contentType, [byte[]]$bytes) {
+    $response.StatusCode      = $status
+    $response.ContentType     = $contentType
+    $response.ContentLength64 = $bytes.Length
+    if ($bytes.Length -gt 0) { $response.OutputStream.Write($bytes, 0, $bytes.Length) }
+    $response.Close()
+}
+
+$json = 'application/json; charset=utf-8'
+$exitReason = 'listener closed'
+
 try {
     while ($listener.IsListening) {
         if ($contextTask.Wait(1000)) {
             $context     = $contextTask.Result
             $contextTask = $listener.GetContextAsync()
-            $request  = $context.Request
-            $response = $context.Response
-            $path     = $request.Url.AbsolutePath
-
-            # Reject anything that isn't aimed at our own loopback host.
-            $host = $request.Headers['Host']
-            if ($host -ne "localhost:$Port" -and $host -ne "127.0.0.1:$Port") {
-                $response.StatusCode = 400
-                $response.Close(); continue
-            }
-
-            if ($path -ne '/api/ping') { Write-Log DEBUG "$($request.HttpMethod) $path" }
-
-            $contentType = 'application/json; charset=utf-8'
-            $bytes       = $null
+            $request     = $context.Request
+            $response    = $context.Response
+            $path        = $request.Url.AbsolutePath
             $shouldExit  = $false
 
-            # Everything under /api (except the static shell) needs the token,
-            # unless RequireToken is disabled in config.
-            if ($Config.RequireToken -and $path.StartsWith('/api') -and -not (Test-Token $request)) {
-                $response.StatusCode = 403
-                $bytes = [Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Forbidden: missing or bad token"}')
-                $response.ContentType = $contentType
-                $response.ContentLength64 = $bytes.Length
-                $response.OutputStream.Write($bytes, 0, $bytes.Length)
-                $response.Close(); continue
-            }
-
-            switch ($path) {
-                '/' {
-                    $contentType = 'text/html; charset=utf-8'
-                    $bytes = [Text.Encoding]::UTF8.GetBytes($HtmlShell)
+            # One bad request must never take the bridge down: everything for
+            # this request is inside its own try/catch.
+            try {
+                # NOTE: never name a variable $host -- it is PowerShell's
+                # read-only automatic $Host, and assigning to it throws. That
+                # was the bug that stopped the first rewrite on its first request.
+                $reqHost = $request.Headers['Host']
+                if ($reqHost -ne "localhost:$Port" -and $reqHost -ne "127.0.0.1:$Port") {
+                    Write-Log WARN "Rejected Host header '$reqHost' for $path"
+                    Send-Response $response 400 $json ([Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Bad Host"}'))
+                    continue
                 }
-                '/favicon.ico' { $response.StatusCode = 204; $bytes = [byte[]]@() }
-                '/api/ping'    { $lastPing = [DateTime]::UtcNow; $bytes = [Text.Encoding]::UTF8.GetBytes('{"ok":true}') }
-                '/api/exit'    { $shouldExit = $true; $bytes = [Text.Encoding]::UTF8.GetBytes('{"ok":true}') }
-                '/api/exec' {
-                    $lastPing = [DateTime]::UtcNow
-                    try {
-                        $reader = New-Object System.IO.StreamReader($request.InputStream, $request.ContentEncoding)
-                        $body   = $reader.ReadToEnd() | ConvertFrom-Json
-                        $paramHash = @{}
-                        if ($null -ne $body.params) {
-                            foreach ($prop in $body.params.PSObject.Properties) { $paramHash[$prop.Name] = $prop.Value }
+
+                $lastPing = [DateTime]::UtcNow
+                if ($path -ne '/api/ping') { Write-Log DEBUG "$($request.HttpMethod) $path" }
+
+                # Everything under /api needs the token, unless RequireToken is off.
+                if ($Config.RequireToken -and $path.StartsWith('/api') -and -not (Test-Token $request)) {
+                    Write-Log WARN "403 bad/missing token for $path"
+                    Send-Response $response 403 $json ([Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Forbidden: missing or bad token"}'))
+                    continue
+                }
+
+                switch ($path) {
+                    '/'            { Send-Response $response 200 'text/html; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes($HtmlShell)) }
+                    '/favicon.ico' { Send-Response $response 204 'image/x-icon' ([byte[]]@()) }
+                    '/api/ping'    { Send-Response $response 200 $json ([Text.Encoding]::UTF8.GetBytes('{"ok":true}')) }
+                    '/api/exit'    { $shouldExit = $true; Send-Response $response 200 $json ([Text.Encoding]::UTF8.GetBytes('{"ok":true}')) }
+                    '/api/exec' {
+                        try {
+                            $reader = New-Object System.IO.StreamReader($request.InputStream, $request.ContentEncoding)
+                            $body   = $reader.ReadToEnd() | ConvertFrom-Json
+                            $names  = @($body.PSObject.Properties.Name)
+                            if ($names -notcontains 'proc' -or -not $body.proc) { throw "Request body has no 'proc'." }
+                            $paramHash = @{}
+                            if ($names -contains 'params' -and $null -ne $body.params) {
+                                foreach ($prop in $body.params.PSObject.Properties) { $paramHash[$prop.Name] = $prop.Value }
+                            }
+                            $data = Invoke-StoredProcedure -ProcName ([string]$body.proc) -Params $paramHash
+                            $out  = @{ ok = $true; data = $data } | ConvertTo-Json -Depth 10 -Compress
+                            Send-Response $response 200 $json ([Text.Encoding]::UTF8.GetBytes($out))
+                        } catch {
+                            Write-Log ERROR "/api/exec: $($_.Exception.Message)"
+                            $out = @{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
+                            Send-Response $response 500 $json ([Text.Encoding]::UTF8.GetBytes($out))
                         }
-                        $data    = Invoke-StoredProcedure -ProcName $body.proc -Params $paramHash
-                        $json    = @{ ok = $true; data = $data } | ConvertTo-Json -Depth 10 -Compress
-                        $bytes   = [Text.Encoding]::UTF8.GetBytes($json)
-                    } catch {
-                        Write-Log ERROR "/api/exec: $($_.Exception.Message)"
-                        $response.StatusCode = 500
-                        $json  = @{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
-                        $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+                    }
+                    default {
+                        Send-Response $response 404 $json ([Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Not Found"}'))
                     }
                 }
-                default {
-                    $response.StatusCode = 404
-                    $bytes = [Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Not Found"}')
-                }
+            } catch {
+                Write-Log ERROR "Request $path failed: $($_.Exception.Message) @ line $($_.InvocationInfo.ScriptLineNumber)"
+                try { Send-Response $response 500 $json ([Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Internal error"}')) } catch { }
             }
 
-            $response.ContentType     = $contentType
-            $response.ContentLength64 = $bytes.Length
-            if ($bytes.Length -gt 0) { $response.OutputStream.Write($bytes, 0, $bytes.Length) }
-            $response.Close()
-            if ($shouldExit) { Write-Log INFO 'Exit requested by client.'; break }
+            if ($shouldExit) { $exitReason = 'exit requested by client'; break }
         }
 
-        if (([DateTime]::UtcNow - $lastPing).TotalSeconds -gt $timeoutSec) {
-            Write-Log INFO 'Heartbeat timeout; shutting down.'; break
+        $now = [DateTime]::UtcNow
+        if ($null -eq $lastPing) {
+            if (($now - $startedAt).TotalSeconds -gt [double]$Config.StartupGraceSeconds) {
+                $exitReason = "browser never connected within $($Config.StartupGraceSeconds)s"; break
+            }
+        } elseif (($now - $lastPing).TotalSeconds -gt $timeoutSec) {
+            $exitReason = 'heartbeat timeout (tab closed?)'; break
         }
     }
+} catch {
+    $exitReason = "fatal: $($_.Exception.Message) @ line $($_.InvocationInfo.ScriptLineNumber)"
+    Write-Log FATAL $exitReason
+    throw
 } finally {
-    $listener.Stop(); $listener.Close()
-    Write-Log INFO 'Stopped.'
+    try { $listener.Stop(); $listener.Close() } catch { }
+    Write-Log INFO "Stopped ($exitReason)."
 }
