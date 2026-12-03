@@ -35,7 +35,7 @@ next to the script when `LogToFile` is true.
 | Area | Original | Rewrite |
 |------|----------|---------|
 | **Browser code from DB** | `usp_GetAppView` returned a `ClientScript` column that the page ran with `new Function(view.ClientScript)()`. Any write to `dbo.AppViews` = arbitrary JS in the operator's browser. | **Removed.** Views store markup only. Behaviour is bound through `data-action` / `data-view-init` attributes mapped to a fixed client-side registry. The DB can change layout, never run code. |
-| **Local bridge auth** | None. Any local process — or any website in your browser via a form post / DNS-rebinding — could `POST /api/exec` and run your whitelisted procs. | A 256-bit **session token** is minted per launch, injected into the shell, and required on every `/api/*` call via `X-App-Token`. A foreign origin can't read the shell, so it can't learn the token. Plus a strict `Host`-header check. |
+| **Local bridge auth** | None. Any local process — or any website in your browser via a form post / DNS-rebinding — could `POST /api/exec` and run your whitelisted procs. | A 256-bit **session token** is minted per launch, injected into the shell, and required on every `/api/*` call via `X-App-Token`. A foreign origin can't read the shell, so it can't learn the token. Plus a strict `Host`-header check. Toggle with `RequireToken` (default on). |
 | **Content Security Policy** | None. | `default-src 'none'` with a per-load script **nonce**; DB-supplied markup is inert even if it contains `<script>`. |
 | **SQL parameters** | `AddWithValue` only (infers types; can wreck plan reuse and mis-type strings/dates). | Still accepts simple name→value, but a parameter may carry an explicit `SqlDbType` (`{ "value": 5, "type": "Int" }`) for stable typing. |
 | **Resource disposal** | Connection closed; command/adapter left to GC. | Adapter, command, and connection all `Dispose()`d in `finally`. |
@@ -50,6 +50,16 @@ next to the script when `LogToFile` is true.
 - **The port is on `localhost`, which is not a trust boundary by itself.**
   Other processes and other browser origins can reach it. The session token is
   what actually gates the API; keep it that way.
+- **The token is not about the network — it is about the operator's own
+  browser.** The listener is loopback-only, so an internal network and Windows
+  auth already handle remote callers. The real local threat is a malicious or
+  compromised web page the operator has open in the *same* browser issuing a
+  cross-origin `POST` to `localhost:<port>` (CSRF / DNS-rebinding). Such a
+  request authenticates as the logged-in user, so **Windows integrated auth
+  cannot stop it** — the token can, because a foreign page can't read the shell
+  to learn it. If you accept that risk (e.g. a locked-down kiosk account), set
+  `"RequireToken": false`; otherwise leave it on. It is invisible to the user
+  either way.
 - **Least privilege at the database.** The whitelist in the app and the
   `GRANT EXECUTE` statements in `setup.sql` are two independent gates — the app
   login should have execute rights on the whitelisted procs and nothing else

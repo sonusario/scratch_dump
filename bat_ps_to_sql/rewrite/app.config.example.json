@@ -8,5 +8,6 @@
   "ConnectTimeout": 10,
   "CommandTimeout": 30,
   "ShowConsole": false,
-  "LogToFile": true
+  "LogToFile": true,
+  "RequireToken": true
 }

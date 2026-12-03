@@ -44,6 +44,12 @@ $Defaults = [ordered]@{
     CommandTimeout = 30
     ShowConsole    = $false
     LogToFile      = $true
+    # Require the per-launch token on /api calls. This defends against the
+    # operator's OWN browser being driven by a malicious page (CSRF / DNS
+    # rebinding against localhost) -- a threat Windows auth cannot stop, since
+    # such a request runs under the logged-in user's identity. Set to $false
+    # only if you accept that local-browser risk.
+    RequireToken   = $true
 }
 
 $ConfigFile = Join-Path $ScriptDir 'app.config.json'
@@ -369,8 +375,9 @@ try {
             $bytes       = $null
             $shouldExit  = $false
 
-            # Everything under /api (except the static shell) needs the token.
-            if ($path.StartsWith('/api') -and -not (Test-Token $request)) {
+            # Everything under /api (except the static shell) needs the token,
+            # unless RequireToken is disabled in config.
+            if ($Config.RequireToken -and $path.StartsWith('/api') -and -not (Test-Token $request)) {
                 $response.StatusCode = 403
                 $bytes = [Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Forbidden: missing or bad token"}')
                 $response.ContentType = $contentType
