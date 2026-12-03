@@ -9,5 +9,7 @@
   "CommandTimeout": 30,
   "ShowConsole": false,
   "LogToFile": true,
-  "RequireToken": true
+  "RequireToken": true,
+  "Encrypt": true,
+  "StartupGraceSeconds": 60
 }
