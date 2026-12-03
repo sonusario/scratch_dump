@@ -1,0 +1,4 @@
+# Link the C runtime statically on Windows MSVC so handmade-pe.exe itself is
+# portable (no "VCRUNTIME140.dll was not found" on a machine without it).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

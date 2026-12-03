@@ -1,0 +1,13 @@
+[package]
+name = "handmade-pe"
+version = "0.1.0"
+edition = "2021"
+description = "Writes a tiny 64-bit Windows exe from a hand-typed byte array"
+
+[dependencies]
+# None on purpose: every byte of the output exe is written by hand in src/main.rs.
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
