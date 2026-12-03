@@ -1,0 +1,12 @@
+{
+  "SqlServer": "YOUR_SERVER_NAME",
+  "Database": "YOUR_DB_NAME",
+  "AllowedProcs": [
+    "dbo.usp_GetAppView",
+    "dbo.usp_GetUserData"
+  ],
+  "ConnectTimeout": 10,
+  "CommandTimeout": 30,
+  "ShowConsole": false,
+  "LogToFile": true
+}
