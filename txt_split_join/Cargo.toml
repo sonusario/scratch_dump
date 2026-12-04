@@ -1,0 +1,20 @@
+[package]
+name = "txt-split-join"
+version = "0.1.0"
+edition = "2021"
+description = "Split a file into evenly sized .txt parts under a size limit, and join them back"
+
+[dependencies]
+# None on purpose: std only, so it builds offline.
+
+[[bin]]
+name = "txtsplit"
+path = "src/bin/txtsplit.rs"
+
+[[bin]]
+name = "txtjoin"
+path = "src/bin/txtjoin.rs"
+
+[profile.release]
+lto = true
+strip = true
