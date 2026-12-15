@@ -1,0 +1,4 @@
+# Replace YOUR-GITHUB-USERNAME with your login.
+# You own every file, so with the "owner-merges-only" ruleset only your approval
+# can satisfy review on a PR. Agents (GitHub Apps) can never be code owners here.
+*              @YOUR-GITHUB-USERNAME

@@ -1,0 +1,26 @@
+name: Ask (call-response)
+description: A question, explanation, review or summary. No files change.
+title: "[ask] "
+labels: ["mode:ask"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What do you want answered?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Files, links, constraints. Paste no secrets.
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Who should answer?
+      options:
+        - Claude (comment /claude-ask)
+        - Codex (comment @codex)
+        - Gemini (on a PR, comment /gemini)
+        - Copilot (Copilot Chat on this issue)

@@ -1,0 +1,41 @@
+name: Task (agentic)
+description: A change an agent should make and deliver as a draft pull request.
+title: "[task] "
+labels: ["mode:task"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: One or two sentences. What should be true when this is done?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: How you'll check it. Tests to pass, behaviour to see.
+    validations:
+      required: true
+  - type: textarea
+    id: in_scope
+    attributes:
+      label: In scope
+      description: Files or folders the agent may change.
+    validations:
+      required: true
+  - type: textarea
+    id: out_of_scope
+    attributes:
+      label: Out of scope
+      description: Anything the agent must not touch.
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Which agent?
+      options:
+        - Copilot (assign the issue to Copilot)
+        - Copilot running Claude or Codex (pick the agent when assigning)
+        - Codex (comment @codex)
+        - Claude (comment /claude-task)
+        - Jules (start from jules.google.com)
